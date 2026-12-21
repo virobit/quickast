@@ -47,6 +47,7 @@ Homepage = "https://quickast.ai"
 Documentation = "https://quickast.ai"
 Repository = "https://github.com/virobit/quickast"
 Issues = "https://github.com/virobit/quickast/issues"
+"QuickAST Pro" = "https://payhip.com/b/Tzk8m?utm_source=quickast&utm_medium=pypi&utm_campaign=quickast-pro"
 
 [project.scripts]
 quickast = "quickast.cli:main"

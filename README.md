@@ -215,6 +215,34 @@ QuickAST automatically excludes common non-source directories:
 
 No external parsing libraries — QuickAST uses Python's built-in `ast` module for Python files and regex patterns for JavaScript files.
 
+## QuickAST Pro (optional paid upgrade)
+
+<p align="center">
+  <img src="https://raw.githubusercontent.com/virobit/quickast/main/logo-256.png" alt="QuickAST" width="72" height="72">
+</p>
+
+QuickAST stays free and MIT-licensed. **QuickAST Pro** is an optional paid local command-line tool for larger or mixed-language codebases and AI coding agents that consume structured JSON.
+
+**Why use it**
+- **Find definitions without grep noise:** On SymPy 1.14.0 (1,532 Python files, 753,362 lines), `rg -w lambdify` returned 651 lines—only 3 of them definitions. QuickAST Pro's `query` returned just those 3 definitions with full signatures (~61x less output).
+- **Trace blast radius in one command:** `impact <name> 3 --blast-radius` traces callers three levels deep and groups them by file.
+- **Built-in maintenance checks:** Import cycles, definitions with no detected use, and function complexity.
+- **Broader language and doc indexing:** TypeScript, C#, SQL, shell, YAML, HTML, Markdown, LaTeX, BibTeX, and PDF text alongside Python; notes with backlinks; opt-in past Claude Code session search.
+- **Verified local source:** Plain readable Python source with no compiled binaries, network calls, or telemetry. Ships with `SHA256SUMS.txt`, `SECURITY-AUDIT.txt`, and a [public VirusTotal scan (0/64 clean)](https://www.virustotal.com/gui/file/4792291b3f42498b1c680406183e5ff5ad35bf766a49d35e9967c76836b65d5a).
+
+**Free QuickAST vs. QuickAST Pro**
+
+| | QuickAST (free, MIT) | QuickAST Pro (paid) |
+|---|---|---|
+| Languages | Python, JavaScript, Markdown | + TypeScript, C#, SQL, shell, YAML, HTML, LaTeX, BibTeX, PDF text |
+| Definitions, callers, callees, impact, routes | Yes | Yes, plus blast-radius grouping by file |
+| Dead code, complexity, import cycles | No | Yes |
+| Notes backlinks, past session recall | No | Yes (session search is opt-in) |
+| Output | Text lines | Structured JSON |
+| File watching | Linux, macOS (background daemon) | Linux (foreground); elsewhere re-run `build` |
+
+Get QuickAST Pro: [Solo ($25)](https://payhip.com/b/Tzk8m?utm_source=quickast&utm_medium=readme&utm_campaign=quickast-pro) · [Team — up to 5 seats ($49)](https://payhip.com/b/MAlHI?utm_source=quickast&utm_medium=readme&utm_campaign=quickast-pro) · [Free preview on itch.io](https://rich-venture.itch.io/code-index-pro)
+
 ## License
 
 MIT
