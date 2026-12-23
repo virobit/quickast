@@ -241,7 +241,7 @@ QuickAST stays free and MIT-licensed. **QuickAST Pro** is an optional paid local
 | Output | Text lines | Structured JSON |
 | File watching | Linux, macOS (background daemon) | Linux (foreground); elsewhere re-run `build` |
 
-Get QuickAST Pro: [Solo ($25)](https://payhip.com/b/Tzk8m?utm_source=quickast&utm_medium=readme&utm_campaign=quickast-pro) · [Team — up to 5 seats ($49)](https://payhip.com/b/MAlHI?utm_source=quickast&utm_medium=readme&utm_campaign=quickast-pro) · [Free preview on itch.io](https://rich-venture.itch.io/code-index-pro)
+Get QuickAST Pro: [Solo ($25)](https://payhip.com/b/Tzk8m?utm_source=quickast&utm_medium=readme&utm_campaign=quickast-pro) · [Team — up to 5 seats ($49)](https://payhip.com/b/MAlHI?utm_source=quickast&utm_medium=readme&utm_campaign=quickast-pro)
 
 ## License
 
