@@ -6,6 +6,8 @@ from pathlib import Path
 
 from .db import get_db, init_db, find_db_path
 from .parser import parse_file, parse_js_file, parse_markdown_file
+from .queries import format_unreadable, query_unreadable
+from .schema import INDEX_VERSION
 
 # Directories to always skip
 DEFAULT_EXCLUDE_DIRS = {
@@ -93,6 +95,11 @@ class Indexer:
             file_id = cursor.lastrowid
 
             if filepath.suffix == '.py':
+                if parsed["error"]:
+                    conn.execute(
+                        "INSERT INTO parse_errors (file_id, line, message) VALUES (?, ?, ?)",
+                        (file_id, parsed["error"]["line"], parsed["error"]["message"]),
+                    )
                 self._insert_symbols(conn, file_id, parsed["symbols"], parent_id=None)
                 for imp in parsed["imports"]:
                     conn.execute(
@@ -187,6 +194,12 @@ class Indexer:
         conn = get_db(self.db_path)
 
         try:
+            if conn.execute("PRAGMA user_version").fetchone()[0] < INDEX_VERSION:
+                # Made by an older version, which missed definitions: start again
+                conn.execute("DELETE FROM files")
+                conn.execute("DELETE FROM doc_fts")
+                conn.commit()
+
             for f in files:
                 try:
                     if self.index_file(f, conn=conn):
@@ -194,17 +207,30 @@ class Indexer:
                     else:
                         skipped += 1
                 except Exception as e:
+                    conn.rollback()
                     errors += 1
                     if verbose:
-                        import traceback; traceback.print_exc()
+                        print(f"  Error, not in the index: {f.relative_to(self.project_root)}: "
+                              f"{type(e).__name__}: {e}")
 
             removed = self._cleanup_deleted(conn)
+            conn.execute(f"PRAGMA user_version = {INDEX_VERSION}")
         finally:
             conn.close()
+
+        unreadable = query_unreadable(self.db_path)
+        if verbose and unreadable:
+            print(f"  {len(unreadable)} file(s) Python cannot read, "
+                  "their functions are not in the index:")
+            for r in unreadable[:20]:
+                print(f"    {format_unreadable(r)}")
+            if len(unreadable) > 20:
+                print(f"    ... and {len(unreadable) - 20} more")
 
         return {
             "total_files": len(files), "indexed": indexed,
             "skipped": skipped, "errors": errors, "removed": removed,
+            "unreadable": unreadable,
         }
 
     def _cleanup_deleted(self, conn: sqlite3.Connection) -> int:

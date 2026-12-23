@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "quickast"
-version = "0.3.2"
+version = "0.3.3"
 description = "Instant codebase intelligence for AI coding agents. AST-powered symbol index with call graphs, route maps, and live file watching."
 readme = "README.md"
 license = "MIT"
@@ -47,7 +47,8 @@ Homepage = "https://quickast.ai"
 Documentation = "https://quickast.ai"
 Repository = "https://github.com/virobit/quickast"
 Issues = "https://github.com/virobit/quickast/issues"
-"QuickAST Pro" = "https://payhip.com/b/Tzk8m?utm_source=quickast&utm_medium=pypi&utm_campaign=quickast-pro"
+Changelog = "https://github.com/virobit/quickast/blob/main/CHANGELOG.md"
+"QuickAST Pro" = "https://payhip.com/b/Tzk8m?utm_source=pypi&utm_medium=referral&utm_campaign=quickast-readme&utm_content=button"
 
 [project.scripts]
 quickast = "quickast.cli:main"

@@ -1,5 +1,6 @@
 """Query interface for the QuickAST index."""
 
+import sqlite3
 import time
 from datetime import datetime
 from pathlib import Path
@@ -29,8 +30,14 @@ def query_symbol(db_path: Path, name: str) -> list[dict]:
             """SELECT s.name, s.qualified_name, s.type, s.line, s.end_line,
                       s.signature, s.docstring, f.relative_path
                FROM symbols s JOIN files f ON s.file_id = f.id
-               WHERE s.name = ? ORDER BY f.relative_path, s.line""",
-            (name,),
+               WHERE s.name = ?
+               UNION ALL
+               SELECT j.name, COALESCE(j.parent_class || '.', '') || j.name,
+                      j.symbol_type, j.line, j.end_line, NULL, NULL, f.relative_path
+               FROM js_file_symbols j JOIN files f ON j.file_id = f.id
+               WHERE j.name = ? AND j.symbol_type NOT IN ('setInterval', 'setTimeout')
+               ORDER BY relative_path, line""",
+            (name, name),
         ).fetchall()
         return [dict(r) for r in rows]
     finally:
@@ -63,6 +70,27 @@ def search_symbols(db_path: Path, pattern: str) -> list[dict]:
         conn.close()
 
 
+def query_unreadable(db_path: Path) -> list[dict]:
+    """Python files with a syntax error. None of their functions are in the index."""
+    conn = get_db(db_path)
+    try:
+        rows = conn.execute(
+            """SELECT f.relative_path, e.line, e.message
+               FROM parse_errors e JOIN files f ON e.file_id = f.id
+               ORDER BY f.relative_path"""
+        ).fetchall()
+        return [dict(r) for r in rows]
+    except sqlite3.OperationalError:  # index made by an older version
+        return []
+    finally:
+        conn.close()
+
+
+def format_unreadable(row: dict) -> str:
+    place = f", line {row['line']}" if row["line"] else ""
+    return f"{row['relative_path']}{place}: {row['message']}"
+
+
 def query_references(db_path: Path, name: str) -> list[dict]:
     """Find all files that import a symbol."""
     conn = get_db(db_path)
@@ -89,8 +117,13 @@ def query_file_symbols(db_path: Path, path: str) -> list[dict]:
             """SELECT s.name, s.qualified_name, s.type, s.line, s.end_line,
                       s.signature, s.docstring
                FROM symbols s WHERE s.file_id = ?
-               ORDER BY s.line""",
-            (file_id,),
+               UNION ALL
+               SELECT name, COALESCE(parent_class || '.', '') || name,
+                      symbol_type, line, end_line, NULL, NULL
+               FROM js_file_symbols
+               WHERE file_id = ? AND symbol_type NOT IN ('setInterval', 'setTimeout')
+               ORDER BY line""",
+            (file_id, file_id),
         ).fetchall()
         return [dict(r) for r in rows]
     finally:
@@ -137,39 +170,39 @@ def query_impact(db_path: Path, name: str, depth: int = 3) -> dict:
         downstream = set()
         frontier = {name}
         for _ in range(depth):
+            next_frontier = set()
+            for fn in frontier:
+                rows = conn.execute(
+                    "SELECT DISTINCT callee_name FROM call_references WHERE caller_qualified = ?",
+                    (fn,),
+                ).fetchall()
+                for r in rows:
+                    cn = r["callee_name"]
+                    if cn not in downstream and cn not in frontier:
+                        next_frontier.add(cn)
+                        downstream.add(cn)
+            frontier = next_frontier
             if not frontier:
                 break
-            placeholders = ",".join("?" for _ in frontier)
-            rows = conn.execute(
-                f"SELECT DISTINCT callee_name FROM call_references WHERE caller_qualified IN ({placeholders})",
-                list(frontier),
-            ).fetchall()
-            next_frontier = set()
-            for r in rows:
-                cn = r["callee_name"]
-                if cn not in downstream and cn not in frontier:
-                    next_frontier.add(cn)
-                    downstream.add(cn)
-            frontier = next_frontier
 
         # Upstream: what calls name (transitively)
         upstream = set()
         frontier = {name}
         for _ in range(depth):
+            next_frontier = set()
+            for fn in frontier:
+                rows = conn.execute(
+                    "SELECT DISTINCT caller_qualified FROM call_references WHERE callee_name = ?",
+                    (fn,),
+                ).fetchall()
+                for r in rows:
+                    cq = r["caller_qualified"]
+                    if cq not in upstream and cq not in frontier:
+                        next_frontier.add(cq)
+                        upstream.add(cq)
+            frontier = next_frontier
             if not frontier:
                 break
-            placeholders = ",".join("?" for _ in frontier)
-            rows = conn.execute(
-                f"SELECT DISTINCT caller_qualified FROM call_references WHERE callee_name IN ({placeholders})",
-                list(frontier),
-            ).fetchall()
-            next_frontier = set()
-            for r in rows:
-                cq = r["caller_qualified"]
-                if cq not in upstream and cq not in frontier:
-                    next_frontier.add(cq)
-                    upstream.add(cq)
-            frontier = next_frontier
 
         return {
             "name": name,
@@ -184,10 +217,8 @@ def query_routes(db_path: Path, route_type: str = None) -> list[dict]:
     """List API routes, optionally filtered by type."""
     conn = get_db(db_path)
     try:
-        sql = """SELECT r.route_type, r.path, r.method, r.handler_function,
-                        r.handler_qualified, r.line, r.description, r.extra,
-                        f.relative_path
-                 FROM api_routes r LEFT JOIN files f ON r.file_id = f.id WHERE 1=1"""
+        sql = """SELECT r.*, f.relative_path FROM api_routes r
+                 LEFT JOIN files f ON r.file_id = f.id WHERE 1=1"""
         params = []
         if route_type:
             sql += " AND r.route_type = ?"
@@ -204,10 +235,8 @@ def query_route(db_path: Path, path: str) -> list[dict]:
     conn = get_db(db_path)
     try:
         rows = conn.execute(
-            """SELECT r.route_type, r.path, r.method, r.handler_function,
-                      r.handler_qualified, r.line, r.description, r.extra,
-                      f.relative_path
-               FROM api_routes r LEFT JOIN files f ON r.file_id = f.id
+            """SELECT r.*, f.relative_path FROM api_routes r
+               LEFT JOIN files f ON r.file_id = f.id
                WHERE r.path = ? OR r.path LIKE ?
                ORDER BY r.path""",
             (path, f"%{path}%"),

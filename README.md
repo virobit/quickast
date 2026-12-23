@@ -44,26 +44,36 @@ cd quickast
 git pull
 ```
 
+Then run `quickast init` once in each project. An index made by a version before 0.3.3 is built again from the start, because those versions missed some definitions. What changed: [CHANGELOG.md](https://github.com/virobit/quickast/blob/main/CHANGELOG.md).
+
 ## What It Does
 
 QuickAST gives you a persistent, queryable index of your codebase:
 
-```bash
-$ quickast query create_user           # Find where a symbol is defined
-  function  app/users.py:45  def create_user(name: str, email: str) -> dict
+```text
+$ quickast query load_item
+  function app/store.py:4  def load_item(item_id: int) -> dict
 
-$ quickast callers-of create_user      # What calls this function?
-  app/api.py:112  in handle_signup
-  tests/test_users.py:23  in test_create
+$ quickast callers-of load_item
+load_item is called by 2 site(s):
+  app/api.py:10  in get_item
+  app/api.py:16  in create_item
 
-$ quickast callees create_user         # What does this function call?
-  L46  validate_email (method)
-  L48  save_record (method)
+$ quickast callees save_item
+save_item calls 1 functions:
+  L   10  validate (direct)
 
-$ quickast impact create_user          # Transitive dependency chain
-  Upstream callers (3): handle_signup, register_endpoint, ...
-  Downstream callees (5): validate_email, save_record, ...
+$ quickast impact validate
+Impact analysis for validate (depth=3):
+
+  Upstream callers (2):
+    create_item
+    save_item
+
+  Downstream callees (0):
 ```
+
+A plain word search for `lambdify` in SymPy 1.14.0 (1,532 Python files, 753,362 lines) returns 651 lines. `quickast query lambdify` returns the 3 definitions.
 
 Queries return in milliseconds from the SQLite index. No re-parsing, no scanning.
 
@@ -101,7 +111,7 @@ Re-indexes any file you save. The index stays current without manual rebuilds.
 | `quickast init` | Build the index for the current project |
 | `quickast watch [options]` | Start the file watcher (`--daemon`, `--nice`, `--debounce N`) |
 | `quickast stop` | Stop the background watcher |
-| `quickast query <name>` | Find where a symbol (function/class/method) is defined |
+| `quickast query <name>` | Find where a Python or JavaScript function, class or method is defined |
 | `quickast search <pattern>` | Search symbols (use `%` wildcards: `%user%`, `%auth%`) |
 | `quickast refs <name>` | Find all files that import a symbol |
 | `quickast file <path>` | List all symbols defined in a file |
@@ -111,7 +121,7 @@ Re-indexes any file you save. The index stays current without manual rebuilds.
 | `quickast routes [--type TYPE]` | List API routes (REST, CLI commands, pages) |
 | `quickast route <path>` | Find a specific route handler |
 | `quickast changes [hours]` | Files changed recently (default: 24 hours) |
-| `quickast summary <path>` | Module overview (symbol counts, top definitions) |
+| `quickast summary <path>` | Overview of a Python file (symbol counts, top definitions) |
 | `quickast docs <query>` | Full-text search across indexed markdown documentation |
 | `quickast docs list [dir]` | List all indexed markdown files |
 | `quickast docs sections <file>` | Show heading structure of a markdown file |
@@ -122,15 +132,17 @@ Re-indexes any file you save. The index stays current without manual rebuilds.
 
 ## What Gets Indexed
 
-- **Python symbols** — Every function, class, and method with full signatures, docstrings, and line numbers
+- **Python symbols** — Every function, class, and method, also inside other functions and inside `if`, `try`, `for`, `while`, `with` and `match` blocks, with signature, first docstring line, and line numbers
 - **Call graph** — Every function call with caller/callee context (who calls X, what does X call)
 - **Callback wirings** — `set_*_callback()` and `on_*` keyword argument patterns
 - **Imports** — Every import statement (which files use module X)
 - **API routes** — FastAPI, Flask, and Click decorator patterns
 - **Router mounts** — `include_router()` calls with prefix tracking
-- **JavaScript symbols** — Classes, methods, functions, arrow functions, getters, `setInterval`/`setTimeout` (regex-based)
+- **JavaScript symbols** — Classes, methods, functions, arrow functions, getters, `setInterval`/`setTimeout` in `.js` files (regex-based, so unusual forms can be missed)
 - **Markdown documentation** — Heading hierarchy with parent-child relationships, plus full-text search (FTS5)
 - **File metadata** — Line counts, modification times, file sizes
+
+If Python cannot read a file, for example because of a typing error, `quickast init` names the file and the line. Its functions are found again as soon as the error is repaired and the file is indexed again.
 
 ## Capabilities
 
@@ -154,13 +166,13 @@ Re-indexes any file you save. The index stays current without manual rebuilds.
 
 Add this to your project's `CLAUDE.md`:
 
-```markdown
+````markdown
 ## Code Index
 
 This project has a QuickAST index. Query it before grepping:
 
-\`\`\`bash
-quickast query <name>         # Find symbol definitions
+```bash
+quickast query <name>         # Find definitions (Python + JS)
 quickast search %keyword%     # Fuzzy search (Python + JS + docs)
 quickast callers-of <name>    # Who calls this?
 quickast callees <name>       # What does this call?
@@ -170,11 +182,11 @@ quickast routes               # API surface map
 quickast docs <query>         # Full-text search in markdown docs
 quickast js-files             # JavaScript symbols
 quickast callbacks            # Callback wirings
-\`\`\`
+```
 
 Always query the index first. Only fall back to grep for string literals,
 comments, or config values that aren't in the AST.
-```
+````
 
 ### With Other AI Tools
 
@@ -186,9 +198,9 @@ QuickAST is a standard CLI tool. Any AI agent that can run shell commands can us
 2. **Extract** — Pulls symbols, imports, call relationships, callback wirings, route decorators, router mounts, JS classes/functions, and markdown headings
 3. **Store** — Writes everything to a SQLite database (`.quickast.db`) with FTS5 for documentation search
 4. **Watch** — The file watcher uses `watchdog` to detect changes and re-index modified files
-5. **Query** — The CLI reads from SQLite, returning results in under 1ms
+5. **Query** — The CLI reads from SQLite, so a query does not read your source files again
 
-The index is a single `.quickast.db` file. Add it to `.gitignore` — it can be rebuilt in seconds.
+The index is a single `.quickast.db` file. Add it to `.gitignore` — `quickast init` builds it again. That takes seconds for a small project and longer for a large one.
 
 ### Supported File Types
 
@@ -221,27 +233,19 @@ No external parsing libraries — QuickAST uses Python's built-in `ast` module f
   <img src="https://raw.githubusercontent.com/virobit/quickast/main/logo-256.png" alt="QuickAST" width="72" height="72">
 </p>
 
-QuickAST stays free and MIT-licensed. **QuickAST Pro** is an optional paid local command-line tool for larger or mixed-language codebases and AI coding agents that consume structured JSON.
+QuickAST stays free and MIT-licensed. **QuickAST Pro** is an optional paid local command-line tool for larger or mixed-language codebases and for AI coding agents that read JSON.
 
-**Why use it**
-- **Find definitions without grep noise:** On SymPy 1.14.0 (1,532 Python files, 753,362 lines), `rg -w lambdify` returned 651 lines—only 3 of them definitions. QuickAST Pro's `query` returned just those 3 definitions with full signatures (~61x less output).
-- **Trace blast radius in one command:** `impact <name> 3 --blast-radius` traces callers three levels deep and groups them by file.
-- **Built-in maintenance checks:** Import cycles, definitions with no detected use, and function complexity.
-- **Broader language and doc indexing:** TypeScript, C#, SQL, shell, YAML, HTML, Markdown, LaTeX, BibTeX, and PDF text alongside Python; notes with backlinks; opt-in past Claude Code session search.
-- **Verified local source:** Plain readable Python source with no compiled binaries, network calls, or telemetry. Ships with `SHA256SUMS.txt`, `SECURITY-AUDIT.txt`, and a [public VirusTotal scan (0/64 clean)](https://www.virustotal.com/gui/file/4792291b3f42498b1c680406183e5ff5ad35bf766a49d35e9967c76836b65d5a).
+**What Pro adds to the free version**
 
-**Free QuickAST vs. QuickAST Pro**
+- More file types: TypeScript, C#, SQL, shell, YAML, HTML, LaTeX, BibTeX and PDF text.
+- Results as JSON, and impact results grouped by file.
+- Checks for unused code, function complexity and import cycles.
+- Links between notes, and search in past Claude Code sessions (off until you switch it on).
+- What the free version does better: its file watcher also runs on macOS and in the background. The Pro watcher runs on Linux in the foreground; elsewhere run `codeindex build` again.
 
-| | QuickAST (free, MIT) | QuickAST Pro (paid) |
-|---|---|---|
-| Languages | Python, JavaScript, Markdown | + TypeScript, C#, SQL, shell, YAML, HTML, LaTeX, BibTeX, PDF text |
-| Definitions, callers, callees, impact, routes | Yes | Yes, plus blast-radius grouping by file |
-| Dead code, complexity, import cycles | No | Yes |
-| Notes backlinks, past session recall | No | Yes (session search is opt-in) |
-| Output | Text lines | Structured JSON |
-| File watching | Linux, macOS (background daemon) | Linux (foreground); elsewhere re-run `build` |
+**Readable source:** plain Python, no compiled files. It makes no network calls.
 
-Get QuickAST Pro: [Solo ($25)](https://payhip.com/b/Tzk8m?utm_source=quickast&utm_medium=readme&utm_campaign=quickast-pro) · [Team — up to 5 seats ($49)](https://payhip.com/b/MAlHI?utm_source=quickast&utm_medium=readme&utm_campaign=quickast-pro)
+Get QuickAST Pro: [Solo license, one person](https://payhip.com/b/Tzk8m?utm_source=github&utm_medium=referral&utm_campaign=quickast-readme&utm_content=main) · [Team license, up to 5 people](https://payhip.com/b/MAlHI?utm_source=github&utm_medium=referral&utm_campaign=quickast-readme&utm_content=team)
 
 ## License
 

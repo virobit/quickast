@@ -1,5 +1,9 @@
 """Database schema for QuickAST index."""
 
+# Raise this when a new version reads files differently. The next build then
+# reads every file again instead of trusting an index made by the old version.
+INDEX_VERSION = 1
+
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS files (
     id INTEGER PRIMARY KEY,
@@ -108,4 +112,14 @@ CREATE INDEX IF NOT EXISTS idx_jsf_name ON js_file_symbols(name);
 CREATE INDEX IF NOT EXISTS idx_jsf_file ON js_file_symbols(file_id);
 CREATE INDEX IF NOT EXISTS idx_jsf_type ON js_file_symbols(symbol_type);
 CREATE INDEX IF NOT EXISTS idx_doc_file ON doc_sections(file_id);
+
+CREATE TABLE IF NOT EXISTS parse_errors (
+    file_id INTEGER PRIMARY KEY REFERENCES files(id) ON DELETE CASCADE,
+    line INTEGER,
+    message TEXT
+);
+
+CREATE INDEX IF NOT EXISTS idx_symbols_parent ON symbols(parent_id);
+CREATE INDEX IF NOT EXISTS idx_imports_file ON imports(file_id);
+CREATE INDEX IF NOT EXISTS idx_doc_parent ON doc_sections(parent_id);
 """

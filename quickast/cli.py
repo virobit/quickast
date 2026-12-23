@@ -3,14 +3,16 @@
 import sys
 from pathlib import Path
 
-from .db import find_db_path
+from .db import find_db_path, get_db
 from .indexer import Indexer
 from .queries import (
     get_stats, query_callers_of, query_callees, query_changes,
     query_file_symbols, query_impact, query_references, query_route,
     query_routes, query_summary, query_symbol, search_symbols,
     query_docs, query_doc_sections, query_js_files, query_callbacks,
+    query_unreadable, format_unreadable,
 )
+from .schema import INDEX_VERSION
 
 USAGE = """\
 QuickAST — Instant codebase intelligence for AI coding agents.
@@ -60,6 +62,20 @@ def _ensure_index(db_path: Path):
     if not db_path.exists():
         print("No QuickAST index found. Run 'quickast init' first.")
         sys.exit(1)
+    conn = get_db(db_path)
+    version = conn.execute("PRAGMA user_version").fetchone()[0]
+    conn.close()
+    if version < INDEX_VERSION:
+        print("Note: this index is unfinished or was made by an older QuickAST, so "
+              "definitions can be missing. Run 'quickast init' once.", file=sys.stderr)
+
+
+def _print_unreadable(rows: list[dict]):
+    """Say which files were not searched, so 'no matches' is not misread."""
+    for r in rows[:3]:
+        print(f"  Not searched, Python cannot read it: {format_unreadable(r)}")
+    if len(rows) > 3:
+        print(f"  ... and {len(rows) - 3} more, 'quickast init' lists them")
 
 
 def cmd_init():
@@ -121,9 +137,10 @@ def cmd_query(args: list[str]):
     results = query_symbol(db_path, args[0])
     if not results:
         print(f"No matches: {args[0]}")
+        _print_unreadable(query_unreadable(db_path))
         return
     for r in results:
-        sig = r.get("signature") or r["name"]
+        sig = r.get("signature") or r["qualified_name"]
         print(f"  {r['type']:8s} {r['relative_path']}:{r['line']}  {sig}")
 
 
@@ -167,6 +184,8 @@ def cmd_file(args: list[str]):
     results = query_file_symbols(db_path, args[0])
     if not results:
         print(f"No symbols found in: {args[0]}")
+        _print_unreadable([r for r in query_unreadable(db_path)
+                           if f"/{r['relative_path']}".endswith("/" + args[0])])
         return
     for r in results:
         indent = "    " if "." in (r.get("qualified_name") or "") else "  "
@@ -336,7 +355,6 @@ def cmd_docs(args: list[str]):
     if subcmd == "list":
         dir_path = args[1] if len(args) > 1 else None
         # query_docs with empty string will fail FTS, we can query distinct paths from doc_sections
-        from .db import get_db
         conn = get_db(db_path)
         sql = "SELECT DISTINCT f.relative_path FROM doc_sections d JOIN files f ON d.file_id = f.id"
         params = []

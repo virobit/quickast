@@ -3,6 +3,7 @@
 import ast
 import re
 import json
+from collections import deque
 from pathlib import Path
 
 
@@ -14,10 +15,11 @@ def parse_file(filepath: Path) -> dict:
         "calls": [],
         "routes": [],
         "line_count": 0,
+        "error": None,
     }
 
     try:
-        source = filepath.read_text(encoding="utf-8", errors="replace")
+        source = filepath.read_text(encoding="utf-8-sig", errors="replace")
     except (OSError, UnicodeDecodeError):
         return result
 
@@ -25,7 +27,10 @@ def parse_file(filepath: Path) -> dict:
 
     try:
         tree = ast.parse(source, filename=str(filepath))
-    except SyntaxError:
+    except (SyntaxError, ValueError, RecursionError, MemoryError) as e:
+        # The caller stores this, so the file is named instead of vanishing
+        result["error"] = {"line": getattr(e, "lineno", None),
+                           "message": getattr(e, "msg", None) or str(e) or type(e).__name__}
         return result
 
     _extract_symbols(tree, result["symbols"], parent=None, parent_name=None)
@@ -43,35 +48,6 @@ def _get_signature(node) -> str:
     """Build a human-readable signature for a function/method node."""
     if not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
         return ""
-    args = []
-    all_args = node.args
-    defaults_offset = len(all_args.args) - len(all_args.defaults)
-    for i, arg in enumerate(all_args.args):
-        a = arg.arg
-        if arg.annotation and hasattr(ast, "unparse"):
-            try:
-                a += f": {ast.unparse(arg.annotation)}"
-            except Exception:
-                pass
-        default_idx = i - defaults_offset
-        if 0 <= default_idx < len(all_args.defaults):
-            try:
-                a += f"={ast.unparse(all_args.defaults[default_idx])}"
-            except Exception:
-                a += "=..."
-        args.append(a)
-    if all_args.vararg:
-        args.append(f"*{all_args.vararg.arg}")
-    for i, arg in enumerate(all_args.kwonlyargs):
-        a = arg.arg
-        if i < len(all_args.kw_defaults) and all_args.kw_defaults[i] is not None:
-            try:
-                a += f"={ast.unparse(all_args.kw_defaults[i])}"
-            except Exception:
-                a += "=..."
-        args.append(a)
-    if all_args.kwarg:
-        args.append(f"**{all_args.kwarg.arg}")
     prefix = "async def" if isinstance(node, ast.AsyncFunctionDef) else "def"
     ret = ""
     if node.returns and hasattr(ast, "unparse"):
@@ -79,7 +55,11 @@ def _get_signature(node) -> str:
             ret = f" -> {ast.unparse(node.returns)}"
         except Exception:
             pass
-    return f"{prefix} {node.name}({', '.join(args)}){ret}"
+    try:
+        args = ast.unparse(node.args)
+    except Exception:
+        args = "..."
+    return f"{prefix} {node.name}({args}){ret}"
 
 
 def _get_docstring(node) -> str | None:
@@ -95,7 +75,9 @@ def _get_docstring(node) -> str | None:
 
 def _extract_symbols(node, symbols: list, parent=None, parent_name=None):
     """Recursively extract class and function symbols from the AST."""
-    for child in ast.iter_child_nodes(node):
+    todo = deque(ast.iter_child_nodes(node))
+    while todo:
+        child = todo.popleft()
         if isinstance(child, ast.ClassDef):
             qualified = f"{parent_name}.{child.name}" if parent_name else child.name
             sig = f"class {child.name}"
@@ -122,6 +104,10 @@ def _extract_symbols(node, symbols: list, parent=None, parent_name=None):
                 "children": [],
             }
             symbols.append(sym)
+            _extract_symbols(child, sym["children"], parent=child, parent_name=qualified)
+        elif isinstance(child, (ast.stmt, ast.ExceptHandler, ast.match_case)):
+            # Look inside if / try / for / while / with / match blocks
+            todo.extendleft(reversed(list(ast.iter_child_nodes(child))))
 
 
 # ── Import extraction ────────────────────────────────────────────────
@@ -148,30 +134,27 @@ def _extract_imports(tree, imports: list):
 # ── Call graph extraction ────────────────────────────────────────────
 
 
-class _CallVisitor(ast.NodeVisitor):
-    """Walk the AST tracking scope and collecting function/method calls."""
+class _CallVisitor:
+    """Walk the AST tracking scope and collecting function/method calls.
+
+    Uses its own stack instead of recursion, so a very long expression
+    cannot hit Python's recursion limit and cost us the whole file.
+    """
 
     def __init__(self):
         self.calls: list[dict] = []
-        self._scope_stack: list[str] = []
 
-    def _current_scope(self) -> str:
-        return ".".join(self._scope_stack) if self._scope_stack else "<module>"
+    def visit(self, tree):
+        stack = [(tree, "")]
+        while stack:
+            node, scope = stack.pop()
+            if isinstance(node, (ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef)):
+                scope = f"{scope}.{node.name}" if scope else node.name
+            elif isinstance(node, ast.Call):
+                self._add_call(node, scope or "<module>")
+            stack.extend((child, scope) for child in reversed(list(ast.iter_child_nodes(node))))
 
-    def visit_ClassDef(self, node):
-        self._scope_stack.append(node.name)
-        self.generic_visit(node)
-        self._scope_stack.pop()
-
-    def visit_FunctionDef(self, node):
-        self._scope_stack.append(node.name)
-        self.generic_visit(node)
-        self._scope_stack.pop()
-
-    visit_AsyncFunctionDef = visit_FunctionDef
-
-    def visit_Call(self, node):
-        caller = self._current_scope()
+    def _add_call(self, node, caller: str):
         func = node.func
 
         if isinstance(func, ast.Name):
@@ -215,8 +198,6 @@ class _CallVisitor(ast.NodeVisitor):
                     "callee_object": f"kwarg:{kw.arg}",
                     "line": node.lineno,
                 })
-
-        self.generic_visit(node)
 
     def _resolve_object(self, node, depth=0) -> str:
         if depth > 3:
@@ -358,11 +339,28 @@ _JS_PATTERNS = [
 ]
 _INTERVAL_RE = re.compile(r',\s*(\d+)\s*\)')
 
-_JS_CLASS_RE = re.compile(r'^\s*class\s+(\w+)')
-_JS_METHOD_RE = re.compile(r'^\s+(?:async\s+)?(\w+)\s*\(([^)]*)\)\s*\{')
-_JS_NOT_METHODS = frozenset({"if", "else", "for", "while", "switch", "catch", "return", "new", "typeof", "delete", "void", "throw"})
-_JS_GETTER_RE = re.compile(r'^\s+get\s+(\w+)\s*\(\)')
+_JS_CLASS_RE = re.compile(r'^\s*(?:export\s+(?:default\s+)?)?class\s+(\w+)')
+# "setTimeout(function () {" is a call, not a method.
+_JS_METHOD_RE = re.compile(r'^\s+(?:static\s+)?(?:async\s+)?(?:\*\s*)?(\w+)\s*\(((?:(?!\bfunction\b)[^)])*)\)\s*\{')
+_JS_NOT_METHODS = frozenset({"if", "else", "for", "while", "switch", "catch", "return", "new", "typeof", "delete", "void", "throw", "function"})
+_JS_GETTER_RE = re.compile(r'^\s+(?:static\s+)?get\s+(\w+)\s*\(\)')
 _JS_STATIC_RE = re.compile(r'^(\w+)\.(\w+)\s*=\s*function')
+# Comments, strings and regular expressions. Braces in them do not open or close anything.
+_JS_NO_CODE_RE = re.compile(
+    r'//[^\n]*|/\*.*?\*/'
+    r'|"(?:\\.|[^"\\\n])*"|\'(?:\\.|[^\'\\\n])*\'|`(?:\\.|[^`\\\n])*`'
+    r'|((?:[=(,:\[!&|?{};+>\n]|\breturn\b)[ \t]*)'
+    r'/(?![*/])(?:\\[^\n]|\[(?:\\[^\n]|[^\]\\\n])*\]|[^/\\\[\n])+/',
+    re.DOTALL)
+
+
+def _js_code_lines(source: str) -> list[str]:
+    """The lines of a script without comments, strings and regular expressions."""
+    def blank(m):
+        kept = m.group(1) or ""
+        return kept + "\n" * (m.group(0).count("\n") - kept.count("\n"))
+    return _JS_NO_CODE_RE.sub(blank, source).split("\n")
+
 
 def parse_js_file(filepath: Path) -> dict:
     result = {"js_symbols": [], "line_count": 0}
@@ -374,27 +372,25 @@ def parse_js_file(filepath: Path) -> dict:
     lines = source.split("\n")
     result["line_count"] = len(lines)
 
-    current_class = None
+    classes = []  # open classes, the innermost last: [name, depth outside, body begun]
     brace_depth = 0
-    class_start_depth = 0
 
-    for line_num, line in enumerate(lines, 1):
+    for line_num, (line, code) in enumerate(zip(lines, _js_code_lines(source)), 1):
         stripped = line.strip()
-        brace_depth += stripped.count("{") - stripped.count("}")
-
-        m = _JS_CLASS_RE.match(line)
+        while classes and classes[-1][2] and brace_depth <= classes[-1][1]:
+            classes.pop()
+        m = _JS_CLASS_RE.match(code)
         if m:
-            current_class = m.group(1)
-            class_start_depth = brace_depth
+            classes.append([m.group(1), brace_depth, False])
             result["js_symbols"].append({
-                "name": current_class, "symbol_type": "class",
+                "name": m.group(1), "symbol_type": "class",
                 "line": line_num, "end_line": None, "params": None,
                 "interval_ms": None, "parent_class": None,
             })
-            continue
-
-        if current_class and brace_depth < class_start_depth:
-            current_class = None
+        brace_depth += code.count("{") - code.count("}")
+        if classes and "{" in code:
+            classes[-1][2] = True
+        current_class = classes[-1][0] if classes else None
 
         if current_class:
             m = _JS_GETTER_RE.match(line)
@@ -404,7 +400,6 @@ def parse_js_file(filepath: Path) -> dict:
                     "line": line_num, "end_line": None, "params": None,
                     "interval_ms": None, "parent_class": current_class,
                 })
-                continue
 
         if current_class:
             m = _JS_METHOD_RE.match(line)
@@ -414,7 +409,6 @@ def parse_js_file(filepath: Path) -> dict:
                     "line": line_num, "end_line": None, "params": m.group(2).strip(),
                     "interval_ms": None, "parent_class": current_class,
                 })
-                continue
 
         m = _JS_STATIC_RE.match(stripped)
         if m:
@@ -425,33 +419,32 @@ def parse_js_file(filepath: Path) -> dict:
             })
             continue
 
-        if not current_class:
-            for pattern, sym_type in _JS_PATTERNS:
-                pm = pattern.search(line)
-                if not pm:
-                    continue
-                if sym_type in ("setInterval", "setTimeout"):
-                    interval_ms = None
-                    search_text = "\n".join(lines[line_num - 1:line_num + 4])
-                    iv = _INTERVAL_RE.search(search_text)
-                    if iv:
-                        try:
-                            interval_ms = int(iv.group(1))
-                        except ValueError:
-                            pass
-                    result["js_symbols"].append({
-                        "name": sym_type, "symbol_type": sym_type,
-                        "line": line_num, "end_line": None, "params": None,
-                        "interval_ms": interval_ms, "parent_class": None,
-                    })
-                else:
-                    name = pm.group(1) if pm.lastindex and pm.group(1) else f"anon_{line_num}"
-                    result["js_symbols"].append({
-                        "name": name, "symbol_type": sym_type,
-                        "line": line_num, "end_line": None, "params": None,
-                        "interval_ms": None, "parent_class": None,
-                    })
-                break
+        for pattern, sym_type in _JS_PATTERNS:
+            pm = pattern.search(line)
+            if not pm:
+                continue
+            if sym_type in ("setInterval", "setTimeout"):
+                interval_ms = None
+                search_text = "\n".join(lines[line_num - 1:line_num + 4])
+                iv = _INTERVAL_RE.search(search_text)
+                if iv:
+                    try:
+                        interval_ms = int(iv.group(1))
+                    except ValueError:
+                        pass
+                result["js_symbols"].append({
+                    "name": sym_type, "symbol_type": sym_type,
+                    "line": line_num, "end_line": None, "params": None,
+                    "interval_ms": interval_ms, "parent_class": None,
+                })
+            else:
+                name = pm.group(1) if pm.lastindex and pm.group(1) else f"anon_{line_num}"
+                result["js_symbols"].append({
+                    "name": name, "symbol_type": sym_type,
+                    "line": line_num, "end_line": None, "params": None,
+                    "interval_ms": None, "parent_class": None,
+                })
+            break
 
     return result
 

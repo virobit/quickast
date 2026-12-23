@@ -8,6 +8,7 @@ from pathlib import Path
 from threading import Lock, Timer
 
 from .indexer import Indexer
+from .queries import format_unreadable, query_unreadable
 
 
 DEFAULT_DEBOUNCE = 2.0
@@ -39,6 +40,9 @@ class IndexEventHandler:
                         if self.indexer.index_file(p):
                             rel = p.relative_to(self.indexer.project_root)
                             print(f"  Reindexed: {rel}")
+                            for r in query_unreadable(self.indexer.db_path):
+                                if r["relative_path"] == str(rel):
+                                    print(f"  Python cannot read {format_unreadable(r)}")
                     else:
                         self.indexer.remove_file(p)
                         rel = filepath.replace(str(self.indexer.project_root) + "/", "")
@@ -67,20 +71,21 @@ class IndexEventHandler:
 
 
 def _daemonize(project_root: Path):
-    """Fork to background as a daemon process. Prints PID before parent exits."""
-    child_pid = os.fork()
-    if child_pid > 0:
-        # Parent — print the daemon PID and exit
-        print(f"Watcher daemon started (PID {child_pid}). Use 'quickast stop' to stop.")
+    """Fork to background as a daemon process."""
+    if os.fork() > 0:
+        # The final process writes its own PID file, this child is only a step
+        print("Watcher daemon started (PID in .quickast.pid). Use 'quickast stop' to stop.",
+              flush=True)
         os._exit(0)
     os.setsid()
     if os.fork() > 0:
         os._exit(0)
     sys.stdout.flush()
     sys.stderr.flush()
-    devnull = open(os.devnull, "w")
-    sys.stdout = devnull
-    sys.stderr = devnull
+    # Let go of the caller's terminal or pipe, or a script reading it waits forever
+    devnull = os.open(os.devnull, os.O_RDWR)
+    for stream in (0, 1, 2):
+        os.dup2(devnull, stream)
 
 
 def start_watcher(project_root: Path, db_path: Path | None = None,
